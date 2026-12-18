@@ -1,0 +1,40 @@
+2026-12-18  Mamadou Galy Diallo
+
+	* README.md: shortened to a summary with a Quick look section; the study
+	area, data, method and every test (steps 1 to 4, PINN illustration) move
+	unchanged to doc/results.md.
+	* ChangeLog, CONTRIBUTING.md, CITATION.cff: new files.
+
+2026-11-27  Mamadou Galy Diallo
+
+	* Repository renamed nisar-s1-budworm-canada; objectives OS1-OS4 renamed
+	steps 1 to 4.
+	* LICENSE: MIT replaced by Apache-2.0, as in nisar_s1 and the sister
+	studies; NOTICE added.
+
+2026-11-26  Mamadou Galy Diallo
+
+	* poster/: A0 poster (French) and its figure script.
+	* README.md: accuracy compared with the 57 % majority-class baseline,
+	per-class F1, 2 km swath-border mask test added to the limitations.
+	* Sentinel-1 download, dB and RVI through nisar_s1 v0.5.0 (yearly
+	composites identical bit for bit); SNAP coherence chain moved to
+	nisar_s1.snap.
+
+2026-09-14  Mamadou Galy Diallo
+
+	* Dual-polarisation (VV+VH) variant of the InSAR coherence chain.
+
+2026-09-13  Mamadou Galy Diallo
+
+	* SAR variables map and ITRDB site map.
+
+2026-09-12  Mamadou Galy Diallo
+
+	* Step 4: SSL4EO-S12 linear probing (64 %) and partial fine-tuning
+	(overfits, 59.9 %).
+	* Step 3: nearest open tree-ring chronologies (end 1993-1995).
+	* Step 2: Water Cloud Model, per-pixel temporal anomaly, GLCM texture and
+	matched amplitude/texture comparison.
+	* PINN illustration on synthetic data.
+	* Initial release: Sentinel-1 against MRNF defoliation severity.

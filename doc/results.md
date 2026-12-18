@@ -1,0 +1,352 @@
+# Sentinel-1 and spruce budworm defoliation: methods and detailed results
+
+This document gathers the study area, the data, the method and every test run so far, in the order
+they were run (steps 1 to 4 and the PINN illustration). The [README](../README.md) gives the summary.
+
+## Study area
+
+Before any statistic, what does the actual damage look like on the ground? [`os1_severity_map.py`](../scripts/os1_severity_map.py)
+overlays the 2025 TBE severity polygons on the Sentinel-1 VV composite for the same year:
+
+<p align="center">
+  <img src="../results/saguenay_lsj/severity_map_2025.png" width="620">
+</p>
+
+The diagonal grayscale band is the actual Sentinel-1 swath on the retained orbit — visual confirmation
+of the ~43–46% partial coverage noted in [Limitations](#limitations); outside it (black) there is no
+SAR observation at all for this AOI/orbit. The TBE polygons themselves extend beyond the cyan AOI
+boundary (bbox-intersecting polygons are kept in full, not clipped), giving a sense of how the
+epidemic's real footprint compares to the small window this repo analyzes.
+
+[`os1_sar_variables_map.py`](../scripts/os1_sar_variables_map.py) shows the three raw descriptors side by side
+instead of just their zonal statistics:
+
+<p align="center">
+  <img src="../results/saguenay_lsj/sar_variables_map_2025.png" width="680">
+</p>
+
+## Data sources
+
+| Source | Provider | Access | License |
+|---|---|---|---|
+| Sentinel-1 RTC (gamma0, terrain-corrected) | ESA Copernicus, via [Microsoft Planetary Computer](https://planetarycomputer.microsoft.com/) STAC catalog | Remote windowed read, no account | Free & open (Copernicus data policy) |
+| Spruce budworm defoliation polygons (`TBE_2014_2025`, 411,490 features, fields `ANNEE`/`Ia`/`Niveau`) | Ministère des Ressources naturelles et des Forêts (MRNF/MFFP), via [Données Québec](https://www.donneesquebec.ca/recherche/fr/dataset/donnees-sur-les-perturbations-naturelles-insecte-tordeuse-des-bourgeons-de-lepinette) | Bulk download (Esri File Geodatabase, ~1.2 GB) | CC-BY 4.0 |
+| Tree-ring chronologies (CANA141/143/144, Krause & Morin) | [NOAA/NCEI World Data Service for Paleoclimatology, ITRDB](https://www.ncei.noaa.gov/products/paleoclimatology/tree-ring) | Direct file download (`.crn`, a few KB each) | Public domain (U.S. government data, cite investigators + NOAA landing page) |
+
+No field data, no LiDAR, no commercial imagery — deliberately, to keep this proof-of-concept
+reproducible by anyone with a laptop and an internet connection.
+
+## Methodology
+
+**1. Study area selection.** Four candidate boreal regions were queried live against the MRNF's ArcGIS
+REST feature service (`DPF_WMS_TBE/MapServer`) for their 2025 defoliation severity mix. Saguenay–
+Lac-Saint-Jean was retained: 453 polygons (316 light / 99 moderate / 38 severe) — the richest class
+diversity of the four, in a documented epicenter of the current epidemic.
+
+**2. Same-orbit compositing.** SAR backscatter depends on incidence angle, which varies by satellite
+track. Comparing years acquired on *different* relative orbits would confound canopy change with
+viewing-geometry change. `os1_download_data.py` therefore identifies the relative orbit with the best
+multi-year coverage over the AOI and uses it for every year; within each year's 15 Jul–31 Aug window,
+the 2–4 available scenes are combined with a **per-pixel median** (temporal despeckling).
+
+**3. Radar descriptors.** For each yearly composite: `VV_dB`, `VH_dB` (10·log₁₀ of the linear gamma0),
+and the dual-pol Radar Vegetation Index
+
+```
+RVI = 4 · VH / (VV + VH)
+```
+
+a normalized volume-scattering proxy expected to fall as a defoliated crown loses foliage (less volume
+scattering, relatively more soil/branch contribution).
+
+**4. Labeling.** Each year's MRNF defoliation polygons (`ANNEE`, `Ia` ∈ {1, 2, 3}) falling inside the
+AOI are used directly as ground truth — no manual relabeling. A regular 1.5 km grid, restricted to
+cells that don't intersect *any* TBE polygon that year, supplies "non-affected" (class 0) controls.
+
+**5. Zonal statistics & modeling.** Mean and standard deviation of each descriptor are extracted per
+polygon (`rasterstats`, reprojected to the raster's UTM CRS). A Random Forest classifier
+(`class_weight="balanced"`, 5-fold stratified cross-validation) and a SHAP `TreeExplainer` quantify
+which descriptors — and which moments (mean vs. intra-polygon variability) — carry the most signal.
+
+## Results & discussion
+
+| Metric | Value |
+|---|---|
+| Years | 2017, 2019, 2021, 2023, 2025 |
+| Valid zonal samples | 1,329 (753 light / 448 moderate / 91 severe / 37 non-affected) |
+| Random Forest accuracy (5-fold CV, 4 classes) | 38% |
+| Majority-class baseline (always "light") | 57% (proportional random guess ≈ 44%) |
+| F1 per class — light / moderate / severe | 0.55 / 0.27 / 0.10 |
+| Most contributive descriptor (SHAP) | `rvi_std` (intra-polygon RVI variability) |
+
+The RVI cleanly separates non-affected stands (tight distribution around 0.80) from any level of TBE
+damage (0.85–0.90 median), but the three severity classes overlap heavily with each other — a
+detection signal, not yet a grading signal. This matches the broader SAR literature: single-index,
+single-polarization descriptors are good at flagging *that* something changed in the canopy, but
+*how much* typically needs either full polarimetric decomposition, InSAR coherence, or — the direction
+this project is heading next — a physically-based scattering model that can be inverted rather than
+just read off.
+
+The SHAP analysis adds a concrete, unexpected(ish) lead: **intra-polygon RVI variability outranks the
+RVI mean** as a predictor. A plausible reading is that within-stand structural heterogeneity (patchy
+defoliation, canopy gaps) carries information that a single average value discards — a hypothesis that
+airborne LiDAR structural metrics (canopy height variance, gap fraction) could test directly in the
+next phase of this project.
+
+## Step 2 — first physical-model test (negative result, and why it matters)
+
+As a first, deliberately quick test of step 2, [`os2_water_cloud_model.py`](../scripts/os2_water_cloud_model.py)
+fits a single-angle Water Cloud Model (Attema & Ulaby, 1978) to the same step 1 samples, estimating one
+effective vegetation descriptor `V` per severity class jointly with shared coefficients `A`, `B`,
+`σ0_soil` per polarization, by nonlinear least squares.
+
+**Result: it doesn't work, and the reason is diagnostic.** The best possible 4-value-per-class model
+caps out at R² ≈ 0.003 on both `VV_dB` and `VH_dB` (checked directly against the per-class means, not
+just the WCM fit) — the raw single-polarization backscatter carries essentially **no** class-level
+signal once averaged per polygon; the within-class standard deviation (3–9 dB) dwarfs any between-class
+difference (<1 dB). This is not an optimizer failure; it holds for the *best achievable* discrete model.
+
+This sharpens, rather than contradicts, the step 1 finding: the RVI's non-affected/affected separation
+comes specifically from the **VH/VV ratio**, which cancels common-mode nuisance variance (local
+incidence angle, general moisture, calibration) that dominates each raw band on its own across a
+~2,000 km² AOI.
+
+**Follow-up test.** Planetary Computer's `sentinel-1-rtc` collection ships no incidence-angle asset
+(confirmed directly on the STAC item — only `vv`, `vh`, `tilejson`, `preview`). But since every year is
+acquired on the same fixed relative orbit, incidence angle and static terrain effects are **constant
+over time for a given pixel** — so [`os1_feature_extraction.py`](../scripts/os1_feature_extraction.py) computes a
+**per-pixel temporal anomaly** (this year's value minus that pixel's own 5-year mean) as a
+geometry-correction proxy that doesn't require the missing band, and
+[`os2_anomaly_correction.py`](../scripts/os2_anomaly_correction.py) re-runs the diagnostic on it:
+
+| | Raw | Anomaly-corrected |
+|---|---|---|
+| Intra-class std, VV/VH | 6.2 dB | 0.6–0.9 dB (−86 to −90%) |
+| Class-mean R² ceiling, VV/VH/RVI | 0.003 / 0.003 / 0.012 | 0.006 / 0.004 / 0.003 |
+| Random Forest accuracy (5-fold) | 38% | 41% |
+
+The correction **works exactly as designed** — it strips 86–90% of the within-class noise from VV/VH,
+confirming that incidence-angle/static-terrain effects (not defoliation) were the dominant source of
+raw variance. But the class-mean ceiling stays essentially at zero either way, and RF accuracy only
+inches up (+3 points). Tellingly, RVI — already a *ratio*, so partly self-normalizing against the very
+effects the anomaly correction targets — loses almost all of its (modest) raw R² once that correction
+is applied. Read together, this suggests the step 1 RVI separation was **partly a spatial-confound
+artifact** (non-affected controls and TBE polygons don't just differ by defoliation, they also differ
+by location) rather than a purely temporal defoliation response — an important caveat on the step 1 result
+above, not just a footnote on step 2.
+
+The practical implication for step 2 is now more specific than "correct for incidence angle": amplitude-
+only descriptors (single or dual-pol backscatter level) appear to carry very little severity
+information at this resolution and compositing scheme, corrected or not. The physically-motivated path
+already planned — coupling a Water Cloud Model to field-measured canopy water content/hydraulics,
+plus higher-order descriptors (polarimetric decomposition, InSAR coherence, texture) — is reinforced by
+this negative result, not just still an option.
+
+**Second follow-up test: GLCM texture.** [`os2_texture_glcm.py`](../scripts/os2_texture_glcm.py) computes
+gray-level co-occurrence texture (contrast, homogeneity, energy, entropy; distance 1, 4 orientations
+averaged) directly on each polygon's pixels — a structural descriptor that doesn't require an
+amplitude shift to detect a patchier, more heterogeneous defoliated canopy:
+
+| | Amplitude (raw) | Amplitude (anomaly) | **Texture (GLCM)** |
+|---|---|---|---|
+| Best class-mean R² ceiling | 0.012 (RVI) | 0.006 | **0.040 (VH homogeneity)** |
+| Random Forest accuracy (5-fold) | 38% | 41% | 35% (n=431, vs. 1,329 for amplitude) |
+
+Texture's R² ceiling is **an order of magnitude higher** than any amplitude descriptor — homogeneity is
+lower (canopy more heterogeneous) in severely defoliated stands, a physically sensible direction. But
+its Random Forest accuracy is lower than amplitude's, mostly because GLCM needs a minimum patch size
+(≥16 valid 20 m pixels ≈ 0.64 ha) to be numerically meaningful, which drops the usable sample from 1,329
+to 431 — a smaller, size-biased subset, not a fair head-to-head comparison yet.
+
+**Third follow-up test: a fair, matched comparison.** [`os2_combined_features.py`](../scripts/os2_combined_features.py)
+computes amplitude and texture on the *same* 431 polygons in a single pass (rather than two independent
+samplings), then trains Random Forest on each feature set alone and combined:
+
+| Feature set | Random Forest accuracy (same n=431) |
+|---|---|
+| Amplitude alone (6 descriptors) | **39.4%** |
+| Texture alone (8 descriptors) | 34.6% |
+| Amplitude + texture combined (14 descriptors) | 39.7% |
+
+Once sample size is controlled for, amplitude alone is actually the **stronger** predictor, and
+combining it with texture buys essentially nothing (+0.3 points). The earlier "texture's R² ceiling is
+10× higher" reading was correct on its own terms but misleading as a comparison — it was partly an
+artifact of the smaller, larger-polygon-biased sample texture requires, not of texture being more
+informative. This is the kind of correction that matters more than either result on its own: **check
+that two numbers you're comparing were computed on the same data before trusting the gap between them.**
+
+## Step 4 — a pre-trained SAR foundation model changes the picture
+
+Every hand-crafted descriptor tried above (amplitude, incidence-angle-corrected amplitude, GLCM
+texture, and their combination) tops out around 38–41% accuracy. Before concluding that ~40% is a hard
+ceiling for open Sentinel-1 data on this problem, [`os4_foundation_model_probe.py`](../scripts/os4_foundation_model_probe.py)
+tests one more thing: **linear probing** on
+[SSL4EO-S12](https://arxiv.org/abs/2211.07044) — a ResNet50 pre-trained by self-supervised contrastive
+learning (MoCo) on global Sentinel-1 VV/VH, via [TorchGeo](https://torchgeo.readthedocs.io/). The
+backbone stays frozen (no fine-tuning); only a Random Forest is trained on its 2048-d embeddings, for
+the same 64×64 px (1.28 km) patch centered on each polygon centroid.
+
+| | Amplitude (RF) | **SSL4EO-S12 embeddings (RF)** |
+|---|---|---|
+| Overall accuracy | 38.3% | **64.0%** |
+| F1 — léger | 0.553 | **0.72** |
+| F1 — modéré | 0.270 | **0.58** |
+| F1 — grave | 0.101 | **0.39** |
+
+<p align="center">
+  <img src="../results/saguenay_lsj/os4_ssl4eo_vs_amplitude.png" width="560">
+</p>
+
+The 64.0% accuracy is only modestly above the ≈ 57% majority-class baseline, so the per-class F1 is
+the figure to read. This is not a majority-class trick: the gain concentrates exactly where amplitude was weakest —
+distinguishing *moderate* from *severe* damage, not just detecting that something is wrong. The one
+class that stays hard, non-affected controls (n≈24, unfiltered by ecoforest type), is hard for both
+methods alike, which is reassuring rather than suspicious.
+
+**Why trust this more than the earlier RVI false lead.** The step 2 anomaly test caught the RVI result
+being partly a spatial confound because it only separated *affected vs. non-affected* — exactly the
+split a location/land-cover artifact would produce. Here the improvement is *within* defoliated forest,
+grading léger → modéré → grave, which a simple "this looks like a different place" shortcut can't
+easily produce. The larger spatial context (1.28 km vs. a per-polygon zonal mean) plausibly helps for a
+genuine reason too: an insect outbreak is a spatially patchy, spreading process, and neighborhood
+context may carry real information about local outbreak intensity that a single polygon's own pixels
+don't.
+
+**What this doesn't settle**: the patch size wasn't matched to polygon size the way the
+amplitude/texture comparison was, and a single train/test protocol (5-fold CV, same as everywhere else
+in this repo) isn't a substitute for a held-out spatial block or year. But as a first look, it's the strongest result in this repository, and it reframes the field-data
+conclusion: physical modeling and field hydraulics remain the right long-term direction, but
+representation learning on raw SAR appears to already recover signal that hand-crafted descriptors
+were leaving on the table.
+
+**Does fine-tuning do even better? Tested — no, not at this sample size.**
+[`os4_finetune.py`](../scripts/os4_finetune.py) unfreezes `layer4` + a new classification head (the rest of the
+backbone stays frozen) and trains on a 70/15/15 stratified split with class-weighted cross-entropy and
+flip/rotation augmentation (valid for SAR — no canonical orientation):
+
+<p align="center">
+  <img src="../results/saguenay_lsj/os4_finetune_curves.png" width="640">
+</p>
+
+Training loss falls steadily; validation loss drops for ~4 epochs, then climbs while accuracy gets
+noisy — textbook overfitting on ~989 training patches against a 25M-parameter unfrozen block. Early
+stopping recovers the epoch-5 checkpoint: **59.9% test accuracy** (n=212, single held-out split) versus
+**64.0%** for the frozen linear probe (5-fold CV, n=1413) — the fine-tuned model doesn't clearly beat
+the simpler approach, and the two numbers aren't even on a fully comparable footing (one hold-out split
+vs. cross-validated). At this sample size, treating the pre-trained embeddings as fixed and training
+only a lightweight classifier on top is not just cheaper — it appears to be the better choice.
+Fine-tuning would likely need substantially more labeled samples (or heavier regularization / a
+smaller unfrozen block) to pay off, which is worth keeping in mind once new field data grow
+the training set.
+
+## Step 3 — dendrochronology: what open data can and can't do
+
+[`os3_dendro_check.py`](../scripts/os3_dendro_check.py) pulls the three nearest published tree-ring chronologies
+(NOAA/[ITRDB](https://www.ncei.noaa.gov/products/paleoclimatology/tree-ring), Krause & Morin) to the
+AOI — one (Lac Onatchiway, black spruce) falls *inside* the Sentinel-1 bounding box; the other two
+(Mont Valin, Lac Liberal — balsam fir, TBE's primary host) are within the same region —
+[`os3_dendro_sites_map.py`](../scripts/os3_dendro_sites_map.py) plots exactly where:
+
+<p align="center">
+  <img src="../results/saguenay_lsj/dendro_sites_map.png" width="560">
+</p>
+
+**The hard limit, stated plainly**: all three end in **1993–1995**, roughly two decades before Sentinel-1
+existed (2014+). Open dendro data cannot directly validate the SAR-derived index from this repo — that
+requires new field coring co-located with current SAR observations, which is the natural next
+step for this line of work.
+
+What these chronologies *can* do, and do well: corroborate that they capture a real, known regional
+signal, which is a meaningful check on data quality before investing in new fieldwork guided by the
+same sites/species.
+
+<p align="center">
+  <img src="../results/saguenay_lsj/dendro_vs_outbreak.png" width="640">
+</p>
+
+All three independent chronologies hit their growth minimum in the **same year, 1978**, within the
+epidemic window documented specifically for this region by Morin & Laprise (1990) — synchrony across
+independent sites that rules out chance. The *magnitude* tracks host preference exactly as entomology
+predicts: balsam fir (the primary TBE host) drops 77–78% from its pre-outbreak level, black spruce (a
+minor host) only 35%. Old data, but a real, physically coherent, cross-validated signal — a solid basis
+for planning where new coring would be most informative.
+
+## Limitations
+
+- Only 2–4 Sentinel-1 scenes per yearly composite; no dedicated spatial speckle filter beyond the
+  temporal median.
+- Non-affected controls are sampled by a blind regular grid, not filtered against an ecoforest map —
+  they may include non-coniferous stands.
+- Sentinel-1 coverage of the chosen AOI is partial (~43–46%): the retained orbit's swath doesn't cover
+  the full bounding box.
+- Incidence angle varies along-swath within a single orbit (not corrected here).
+- GRD border noise: 7.8% of the valid composite pixels fall below −30 dB within 0.8–1.4 km of the swath
+  edge. Masking a 2 km border (test run with `nisar_s1` 0.5.0, 2026-11-26) leaves 1,060 samples and
+  gives 41% accuracy and F1 0.58 / 0.28 / 0.12 (light / moderate / severe), against 38% and
+  0.55 / 0.27 / 0.10 without the mask: the conclusions are unchanged, and the ≈ 2.5–3 dB VV gap
+  between controls and defoliated stands persists (the spatial confound described under step 2).
+- Accuracy is reported against a 57% majority-class baseline; per-class F1 is the more informative
+  measure given the class imbalance.
+
+These are accepted trade-offs for a data-open proof-of-concept, not fundamental barriers — each has a
+concrete fix identified for the next phase (see below).
+
+## Roadmap
+
+The work is organised in four steps (the scripts are prefixed `os1_` to `os4_` accordingly):
+
+- **Step 1, SAR signal** — characterize the SAR signal against defoliation severity.
+- **Step 2, physical modelling** — four tests run so far: a single-angle Water Cloud Model, a per-pixel
+  temporal-anomaly correction standing in for the missing incidence-angle band, GLCM texture, and a
+  matched amplitude-vs-texture-vs-combined comparison. None of amplitude, texture, or their combination
+  clears ~40% accuracy on open data alone (below the 57% majority-class baseline; F1 ≤ 0.28 for
+  moderate and severe) — the ceiling isn't a missing descriptor, it's the missing
+  physical/field layer. Next: couple a Water Cloud Model to field-measured tree water potential/sap
+  flow via a dielectric mixing model, and add InSAR coherence once SLC pairs are worth acquiring — the
+  shared package computes it with ESA SNAP (`nisar_s1.snap`); acquiring authenticated SLC data for this
+  AOI is the remaining blocker, not the processing method.
+- **Step 3, field validation** — a first check against the 3 nearest open ITRDB chronologies confirms they
+  capture a real, host-specific 1978 growth crash synchronized across independent sites, but all three
+  end in 1993–1995 — decades before Sentinel-1 exists. Cross-validating the SAR-derived stress index
+  requires new field coring (ring width, blue intensity) co-located with current SAR observations, not
+  a reuse of legacy chronologies.
+- **Step 4, learned representations** — linear probing on SSL4EO-S12 embeddings already outperforms every hand-crafted
+  descriptor (64.0% vs. 38–41% accuracy, gains concentrated in the léger/modéré/grave grading that
+  amplitude and texture couldn't do); partial fine-tuning was tested too and overfits at this sample
+  size (59.9%, worse than the frozen probe) — more labeled data would likely be needed before
+  fine-tuning pays off. Next: test transferability across regions/years, and package an operational
+  severity index for forest harvest planning.
+
+## Illustrative aside — physics-informed neural networks (synthetic data, not an AOI result)
+
+The step-2 roadmap item (couple a Water Cloud Model to field-measured tree hydraulics) is a natural fit
+for a **physics-informed neural network** (PINN): an encoder that inverts tree water potential (Psi)
+from SAR backscatter, regularized by a differentiable physics decoder rather than relying solely on
+scarce field labels. But testing one on the real AOI right now would show nothing — the WCM test above
+already established that the physics itself carries ~zero signal in *this* open dataset, because the
+real state variables (measured canopy water content, local incidence angle) aren't available. A PINN
+cannot inject physical information that isn't in the data.
+
+[`os2_pinn_illustration.py`](../scripts/os2_pinn_illustration.py) instead demonstrates *what the approach would
+buy once real field hydraulics exist*, on synthetic data with literature-typical (not calibrated, not
+real) parameters: 500 synthetic samples run through Psi → canopy moisture (logistic pressure-volume
+curve) → the same Water Cloud Model equations → noisy SAR backscatter, of which only **15** carry a
+"known" Psi label — a realistic size for a first field campaign.
+
+<p align="center">
+  <img src="../results/os2_pinn_illustration.png" width="640">
+</p>
+
+| | RMSE on Psi (MPa), same 15 labels |
+|---|---|
+| Supervised regression alone | 0.922 |
+| PINN (+ physics-consistency loss on all 500 unlabeled samples) | **0.539** |
+
+The physics-consistency term — computable on *all* samples without knowing their Psi, since it only
+checks that predicted Psi reconstructs the observed backscatter through the known equations — cuts
+error by ~40% from the same 15 labels. It's not a clean inversion (the scatter is still wide, and the
+toy pressure-volume curve saturates at both ends, which is a genuine identifiability limit of this kind
+of inverse problem, not an artifact of the neural network): the honest takeaway is that physics
+regularization helps when labels are scarce, not that it solves the inversion outright. This is a
+worked illustration of the method, not a finding about the Saguenay–Lac-Saint-Jean forest.
+

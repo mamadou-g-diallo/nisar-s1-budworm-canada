@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use these results or scripts, please cite them as below."
+title: "Sentinel-1 and spruce budworm defoliation in Quebec"
+type: software
+authors:
+  - family-names: Diallo
+    given-names: Mamadou Galy
+date-released: 2026-11-27
+license: Apache-2.0
+repository-code: "https://github.com/mamadou-g-diallo/nisar-s1-budworm-canada"
+keywords:
+  - Sentinel-1
+  - spruce budworm
+  - defoliation
+  - boreal forest
+  - Quebec
+references:
+  - type: software
+    title: "nisar-s1: NISAR L2 reading and L-band / C-band SAR comparison tools"
+    authors:
+      - family-names: Diallo
+        given-names: Mamadou Galy
+    version: 0.5.0
+    repository-code: "https://github.com/mamadou-g-diallo/nisar-s1"
